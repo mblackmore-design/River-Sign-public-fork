@@ -272,33 +272,6 @@ function UploadShellLayout({
   );
 }
 
-// Sends the PDF straight to Vercel Blob with a signed URL from /api/uploads,
-// then tells the app where it is. The Blob SDK is loaded only when used.
-async function createDraftFromDirectUpload(input: {
-  file: File;
-  title: string;
-  uploadPrefix: string;
-}) {
-  const { uploadPresigned } = await import("@vercel/blob/client");
-  const uploadKey = `${input.uploadPrefix}${crypto.randomUUID()}.pdf`;
-
-  await uploadPresigned(uploadKey, input.file, {
-    access: "private",
-    contentType: "application/pdf",
-    handleUploadUrl: "/api/uploads",
-  });
-
-  return fetch("/api/envelopes", {
-    body: JSON.stringify({
-      filename: input.file.name,
-      title: input.title,
-      uploadKey,
-    }),
-    headers: { "content-type": "application/json" },
-    method: "POST",
-  });
-}
-
 async function createDraftFromForm(input: { file: File; title: string }) {
   const formData = new FormData();
 
@@ -311,15 +284,7 @@ async function createDraftFromForm(input: { file: File; title: string }) {
   });
 }
 
-type UploadShellProps = {
-  /**
-   * Where this user's browser may upload directly, ending in a slash, or
-   * null when uploads go through the app.
-   */
-  directUploadPrefix?: string | null;
-};
-
-export function UploadShell({ directUploadPrefix = null }: UploadShellProps) {
+export function UploadShell() {
   const router = useRouter();
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState<UploadSummary | null>(null);
@@ -514,12 +479,7 @@ export function UploadShell({ directUploadPrefix = null }: UploadShellProps) {
       }
 
       const draftInput = { file: summary.file, title: title.trim() };
-      const response = directUploadPrefix
-        ? await createDraftFromDirectUpload({
-            ...draftInput,
-            uploadPrefix: directUploadPrefix,
-          })
-        : await createDraftFromForm(draftInput);
+      const response = await createDraftFromForm(draftInput);
       const payload = await parseResponse<CreateEnvelopeResponse>(response);
 
       if (!payload.data || payload.error) {

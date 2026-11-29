@@ -20,7 +20,7 @@ import {
 import type { EmailService } from "./services/email.ts";
 import type { StorageService } from "./services/storage.ts";
 import { isMissingSchemaError } from "./settings.ts";
-import { getEnv, type EnvSource } from "./utils/env.ts";
+import { getEnv, isDeployedProduction, type EnvSource } from "./utils/env.ts";
 
 // The daily job. First the cleanup: stale drafts, queued account deletions,
 // expired download links and finished rate limit windows. Then the
@@ -93,7 +93,9 @@ export function identifyRetentionCaller(
   );
 
   if (secrets.length === 0) {
-    return "anonymous";
+    // A deployed production site never runs its jobs for whoever asks: the
+    // scheduler must present the job secret (or run scripts/run-job.ts).
+    return isDeployedProduction(env) ? "denied" : "anonymous";
   }
 
   const presented = /^Bearer (.+)$/.exec(authorizationHeader ?? "")?.[1];

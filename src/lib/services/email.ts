@@ -13,6 +13,7 @@ import {
   type EnvSource,
 } from "../utils/env.ts";
 import { buildEmailAddresses, type EmailAddresses } from "./email-addresses.ts";
+import { createSesEmailService, type SesSendClient } from "./email-ses.ts";
 import { CAPTURED_MESSAGE_ID_PREFIX } from "./captured-email.ts";
 import {
   assertServiceConfig,
@@ -27,7 +28,7 @@ const EMAIL_ENV_KEYS = ["RESEND_API_KEY"] as const;
 const DEFAULT_CAPTURE_DIR = ".data/outbox";
 const DEFAULT_CAPTURE_SENDER_ADDRESS = "dev@signudoc.localhost";
 
-export type EmailDriver = "capture" | "resend";
+export type EmailDriver = "capture" | "resend" | "ses";
 
 export type EmailAttachment = {
   content: Uint8Array;
@@ -54,6 +55,12 @@ export function fitsAsAttachments(
 export type TransactionalEmailMessage = {
   /** Not allowed in sendBatch: Resend's batch endpoint takes none. */
   attachments?: EmailAttachment[];
+  /**
+   * A display name for this message's From header (the firm a document is
+   * from), in front of the install's own sending address. SES driver only;
+   * the others use the install's name.
+   */
+  fromName?: string;
   htmlBody?: string;
   replyTo?: string;
   subject: string;
@@ -77,6 +84,7 @@ type CreateEmailServiceOptions = {
   /** Replaced in tests, where there is no database to read settings from. */
   resolveAddresses?: () => Promise<EmailAddresses>;
   resendClient?: Resend;
+  sesClient?: SesSendClient;
   /** Replaced in tests, so that they do not really wait. */
   wait?: (milliseconds: number) => Promise<void>;
 };
@@ -191,19 +199,30 @@ export interface EmailService {
   ): Promise<EmailDeliveryResult[]>;
 }
 
+/**
+ * - "ses": Amazon SES, River Sign's driver on AWS. Chosen automatically
+ *   once SES_FROM_EMAIL is set.
+ * - "resend": upstream's provider, kept selectable so upstream releases
+ *   merge cleanly; River Sign never sets it.
+ * - "capture": development and tests, nothing is sent.
+ */
 export function resolveEmailDriver(env: EnvSource = process.env): EmailDriver {
   const configuredDriver = env.EMAIL_DRIVER?.trim().toLowerCase();
 
   if (!configuredDriver) {
-    return "resend";
+    return readEnv(env, "SES_FROM_EMAIL") ? "ses" : "resend";
   }
 
-  if (configuredDriver === "capture" || configuredDriver === "resend") {
+  if (
+    configuredDriver === "capture" ||
+    configuredDriver === "resend" ||
+    configuredDriver === "ses"
+  ) {
     return configuredDriver;
   }
 
   throw new Error(
-    `Unknown EMAIL_DRIVER "${configuredDriver}". Use "resend" or "capture".`,
+    `Unknown EMAIL_DRIVER "${configuredDriver}". Use "ses", "resend" or "capture".`,
   );
 }
 
@@ -322,9 +341,18 @@ export async function resolveEmailAddresses(
   env: EnvSource = process.env,
 ): Promise<EmailAddresses> {
   const settings = await getSettings(env);
+  const driver = resolveEmailDriver(env);
 
-  return resolveEmailDriver(env) === "capture" &&
-    isCaptureEmailDriverAllowed(env)
+  if (driver === "ses") {
+    // Only the verified SES identity may send; a sender saved in Settings
+    // cannot point somewhere else.
+    return buildEmailAddresses({
+      ...settings,
+      senderAddress: readEnv(env, "SES_FROM_EMAIL") ?? null,
+    });
+  }
+
+  return driver === "capture" && isCaptureEmailDriverAllowed(env)
     ? buildEmailAddresses(settings, DEFAULT_CAPTURE_SENDER_ADDRESS)
     : buildEmailAddresses(settings);
 }
@@ -384,10 +412,20 @@ export function createEmailService({
   env = process.env,
   resolveAddresses = () => resolveEmailAddresses(env),
   resendClient,
+  sesClient,
   wait = waitFor,
 }: CreateEmailServiceOptions = {}): EmailService {
   if (!resendClient && resolveEmailDriver(env) === "capture") {
     return createCaptureEmailService(env, resolveAddresses);
+  }
+
+  if (sesClient || (!resendClient && resolveEmailDriver(env) === "ses")) {
+    return createSesEmailService({
+      client: sesClient,
+      env,
+      resolveAddresses,
+      wait,
+    });
   }
 
   if (!resendClient) {

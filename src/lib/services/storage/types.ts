@@ -37,6 +37,19 @@ export interface StorageService {
   /** Streams the object. Use for responses so large files are never buffered. */
   getObjectStream(key: string): Promise<StorageObjectStream>;
   headObject(key: string): Promise<StorageObjectHead>;
+  /**
+   * A short-lived link that reads one object straight from the store, for a
+   * caller the app has already authorised. Only stores that can sign links
+   * have it (S3); the app's own download routes stream through the app.
+   */
+  getObjectUrl?(
+    key: string,
+    options?: {
+      dispositionType?: "attachment" | "inline";
+      expiresInSeconds?: number;
+      fileName?: string;
+    },
+  ): Promise<string>;
   putObject(input: {
     body: Uint8Array;
     contentType: string;

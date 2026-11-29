@@ -1,9 +1,10 @@
-// Restores a SignuDoc install from the daily backup (src/lib/backup.ts) into
-// a new, empty database and Blob store. See docs/backup-and-restore.md.
+// Restores a River Sign install from the daily backup (src/lib/backup.ts)
+// into a new, empty database and S3 bucket. See docs/aws.md.
 //
-//   DATABASE_URL=postgres://...            the new, empty database
-//   BLOB_READ_WRITE_TOKEN=vercel_blob_rw_  the new install's Blob store
-//   BACKUP_BLOB_READ_WRITE_TOKEN=...       the backup store
+//   DATABASE_URL=postgres://...            the new, empty database (with
+//                                          DATABASE_CREDENTIALS_SM_ID on RDS)
+//   S3_BUCKET + S3_KMS_KEY_ID              the new install's bucket and key
+//   BACKUP_S3_BUCKET + BACKUP_S3_KMS_KEY_ID the backup bucket and its key
 //
 //   npm run restore-backup -- --list            list the database backups
 //   npm run restore-backup                      restore the newest one, and the files
@@ -17,8 +18,9 @@
 
 import pg from "pg";
 
+import { buildRdsConnectionConfig } from "../db/aws-database.mjs";
+import { createS3BackupStore } from "../src/lib/backup-s3.ts";
 import {
-  createVercelBlobStore,
   DATABASE_PREFIX,
   findLatestDatabaseBackup,
   restoreDatabase,
@@ -44,9 +46,10 @@ function requireVariable(name: string): string {
 }
 
 async function main() {
-  const backupStore = createVercelBlobStore(
-    requireVariable("BACKUP_BLOB_READ_WRITE_TOKEN"),
-  );
+  const backupStore = createS3BackupStore({
+    bucket: requireVariable("BACKUP_S3_BUCKET"),
+    kmsKeyId: requireVariable("BACKUP_S3_KMS_KEY_ID"),
+  });
 
   if (process.argv.includes("--list")) {
     let cursor: string | undefined;
@@ -76,7 +79,10 @@ async function main() {
 
   const appStore = skipFiles
     ? null
-    : createVercelBlobStore(requireVariable("BLOB_READ_WRITE_TOKEN"));
+    : createS3BackupStore({
+        bucket: requireVariable("S3_BUCKET"),
+        kmsKeyId: requireVariable("S3_KMS_KEY_ID"),
+      });
 
   if (!filesOnly) {
     const connectionString = requireVariable("DATABASE_URL");
@@ -91,7 +97,10 @@ async function main() {
     console.log("Applying migrations…");
     await runMigrations({ connectionString });
 
-    const database = new pg.Pool({ connectionString, max: 2 });
+    const database = new pg.Pool({
+      ...(buildRdsConnectionConfig(connectionString) ?? { connectionString }),
+      max: 2,
+    });
 
     try {
       console.log(`Restoring ${backupPath}…`);

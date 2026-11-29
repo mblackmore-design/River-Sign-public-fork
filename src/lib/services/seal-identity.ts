@@ -1,5 +1,6 @@
 import {
   X509Certificate,
+  createPrivateKey,
   createCipheriv,
   createDecipheriv,
   generateKeyPairSync,
@@ -14,11 +15,13 @@ import { getDb, withTransaction, type DbPool } from "../db/connection.ts";
 import type { Branding } from "../branding.ts";
 import { getBranding } from "../settings.ts";
 import {
+  isDeployedProduction,
   isProduction,
   readEnv,
   resolveAuthSecret,
   type EnvSource,
 } from "../utils/env.ts";
+import { fetchSecretJson, type FetchSecretString } from "./aws-secrets.ts";
 import {
   addLongTermValidation,
   isSelfSigned,
@@ -36,6 +39,10 @@ import {
 
 // Where the install's seal key comes from:
 //
+// 0. SEAL_IDENTITY_SM_ID: a Secrets Manager secret holding the seal key and
+//    certificate (River Sign on AWS). In production, unless the app runs on
+//    this machine, it is the ONLY source: without it sealing fails, and no
+//    key is generated or kept in the database.
 // 1. SEAL_P12_BASE64 (+ SEAL_P12_PASSWORD): a certificate the organization
 //    bought from a certificate authority, so readers show its name as
 //    verified. Used as given, never stored.
@@ -135,6 +142,84 @@ function identityFromEnvironment(env: EnvSource): SealIdentity | null {
   );
 }
 
+/** The seal identity's secret: a PKCS#12 bundle, or PEM key + certificates. */
+type SealIdentitySecret = {
+  certificate_chain_pem?: unknown;
+  p12_base64?: unknown;
+  p12_password?: unknown;
+  private_key_pem?: unknown;
+};
+
+/**
+ * True when sealing may only use the Secrets Manager identity: a production
+ * site that is not a build run on this machine.
+ */
+export function requiresManagedSealIdentity(env: EnvSource): boolean {
+  return isDeployedProduction(env);
+}
+
+/**
+ * Reads the seal identity from Secrets Manager. The secret is a JSON object
+ * with either `p12_base64` (+ `p12_password`) or `private_key_pem` and
+ * `certificate_chain_pem` (the seal certificate first, as a PEM string or an
+ * array of them). A key that does not belong to the certificate is refused.
+ */
+export async function identityFromSecretsManager(
+  secretId: string,
+  fetchSecret?: FetchSecretString,
+): Promise<SealIdentity> {
+  const secret = (await fetchSecretJson(
+    secretId,
+    fetchSecret,
+  )) as SealIdentitySecret;
+  let identity: SealIdentity;
+
+  if (typeof secret.p12_base64 === "string" && secret.p12_base64) {
+    identity = sealIdentityFromPkcs12(
+      new Uint8Array(Buffer.from(secret.p12_base64, "base64")),
+      typeof secret.p12_password === "string" ? secret.p12_password : "",
+    );
+  } else {
+    const chain =
+      typeof secret.certificate_chain_pem === "string"
+        ? splitPemCertificates(secret.certificate_chain_pem)
+        : Array.isArray(secret.certificate_chain_pem)
+          ? secret.certificate_chain_pem.filter(
+              (item): item is string => typeof item === "string",
+            )
+          : [];
+
+    if (typeof secret.private_key_pem !== "string" || chain.length === 0) {
+      throw new Error(
+        `Secret ${secretId} must hold p12_base64, or private_key_pem and certificate_chain_pem.`,
+      );
+    }
+
+    identity = {
+      certificateChainPem: chain,
+      privateKeyPem: secret.private_key_pem,
+    };
+  }
+
+  const certificate = new X509Certificate(identity.certificateChainPem[0]!);
+
+  if (!certificate.checkPrivateKey(createPrivateKey(identity.privateKeyPem))) {
+    throw new Error(
+      `Secret ${secretId}: the private key does not belong to the seal certificate.`,
+    );
+  }
+
+  return identity;
+}
+
+function splitPemCertificates(pem: string): string[] {
+  return (
+    pem.match(
+      /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g,
+    ) ?? []
+  ).map((block) => `${block}\n`);
+}
+
 type SealKeyRow = {
   certificatePem: string;
   encryptedPrivateKey: string;
@@ -216,19 +301,45 @@ async function identityFromDatabase(
 }
 
 export async function getSealIdentity({
-  database = getDb(),
+  database,
   env = process.env,
-}: { database?: DbPool; env?: EnvSource } = {}): Promise<SealIdentity> {
+  fetchSecret,
+}: {
+  database?: DbPool;
+  env?: EnvSource;
+  fetchSecret?: FetchSecretString;
+} = {}): Promise<SealIdentity> {
   const cached = globalThis.__signudocSealIdentity;
 
   if (cached) {
     return cached.identity;
   }
 
+  const secretId = readEnv(env, "SEAL_IDENTITY_SM_ID");
+
+  if (secretId) {
+    const identity = await identityFromSecretsManager(secretId, fetchSecret);
+
+    globalThis.__signudocSealIdentity = {
+      identity,
+      source: `secrets-manager:${secretId}`,
+    };
+
+    return identity;
+  }
+
+  if (requiresManagedSealIdentity(env)) {
+    // Fail closed: a production site never seals with a key it made itself
+    // or one passed in through an environment variable.
+    throw new Error(
+      "Sealing needs SEAL_IDENTITY_SM_ID in production. No document was sealed.",
+    );
+  }
+
   const fromEnvironment = identityFromEnvironment(env);
   const resolved = fromEnvironment
     ? { identity: fromEnvironment, source: "environment" }
-    : await identityFromDatabase(env, database);
+    : await identityFromDatabase(env, database ?? getDb());
 
   globalThis.__signudocSealIdentity = resolved;
 

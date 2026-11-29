@@ -11,6 +11,10 @@ import {
   resolveEmailDriver,
 } from "./services/email.ts";
 import {
+  checkSesIdentity,
+  type SesIdentityCheck,
+} from "./services/email-ses.ts";
+import {
   getSettings,
   markEmailReady,
   type ResolvedSettings,
@@ -109,6 +113,8 @@ type EmailStatusOptions = {
   onDomainCreated?: (domain: string) => Promise<void>;
   /** Replaced in tests, where there is no database to write the result to. */
   recordReady?: (ready: boolean) => Promise<void>;
+  /** Replaced in tests, where there is no SES to ask. */
+  sesIdentityCheck?: SesIdentityCheck;
   settings?: ResolvedSettings;
 };
 
@@ -385,9 +391,14 @@ async function inspectEmail({
   domainsClient,
   env = process.env,
   recordReady,
+  sesIdentityCheck = checkSesIdentity,
   settings,
 }: EmailStatusOptions): Promise<Inspection> {
   const noop = async () => undefined;
+
+  if (!domainsClient && resolveEmailDriver(env) === "ses") {
+    return inspectSes({ env, recordReady, sesIdentityCheck, settings });
+  }
 
   if (!domainsClient && resolveEmailDriver(env) === "capture") {
     return {
@@ -470,6 +481,70 @@ async function inspectEmail({
     domainId: match.id,
     // The records are filled in by the caller.
     status: { domain, records: [], senderAddress, state: "domain_pending" },
+  };
+}
+
+// With SES the sending domain belongs to the deployment: its stack creates
+// the identity and its DNS records, so there is nothing to add from here.
+// The status says whether SES lets this install send from it.
+async function inspectSes({
+  env,
+  recordReady,
+  sesIdentityCheck,
+  settings,
+}: {
+  env: EnvSource;
+  recordReady?: (ready: boolean) => Promise<void>;
+  sesIdentityCheck: SesIdentityCheck;
+  settings?: ResolvedSettings;
+}): Promise<Inspection> {
+  const resolvedSettings = settings ?? (await getSettings(env));
+  const markReady =
+    recordReady ??
+    ((ready: boolean) => defaultRecordReady(ready, resolvedSettings));
+  const senderAddress = extractEmailAddress(
+    readEnv(env, "SES_FROM_EMAIL") ?? "",
+  );
+  const domain = getAddressDomain(senderAddress);
+  const base = { client: null, domainId: null, markReady };
+
+  if (!domain) {
+    return {
+      ...base,
+      status: {
+        message: "SES_FROM_EMAIL is not an email address.",
+        senderAddress,
+        state: "error",
+      },
+    };
+  }
+
+  let verified: boolean;
+
+  try {
+    verified = await sesIdentityCheck(domain, env);
+  } catch (error) {
+    return {
+      ...base,
+      status: {
+        message: `SES could not be asked about ${domain}: ${error instanceof Error ? error.name : "unknown error"}.`,
+        senderAddress,
+        state: "error",
+      },
+    };
+  }
+
+  await markReady(verified);
+
+  return {
+    ...base,
+    status: verified
+      ? { domain, senderAddress, state: "ready" }
+      : {
+          message: `SES has not verified ${domain} for sending yet. Its DNS records are managed by the deployment.`,
+          senderAddress,
+          state: "error",
+        },
   };
 }
 

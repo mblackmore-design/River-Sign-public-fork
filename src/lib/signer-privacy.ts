@@ -1,6 +1,6 @@
 import { buildPublicSupportLink, type PublicSupportLink } from "./legal.ts";
 import {
-  hasBlobCredentials,
+  hasS3Bucket,
   resolveStorageDriver,
   type StorageDriver,
 } from "./services/storage/driver.ts";
@@ -10,7 +10,8 @@ import { isHostedMode, readEnv, type EnvSource } from "./utils/env.ts";
 // Built-in GDPR Article 13 notice for signers on a non-hosted install when
 // the organization has not linked its own privacy policy. The processor copy
 // follows the instance's actual hosting and file storage instead of assuming
-// every install runs on Vercel and Vercel Blob.
+// every install runs on one provider. On a cloud deployment (S3 storage) it
+// names the kind of provider, not the vendor.
 
 const DEFAULT_ORGANIZATION_SUBJECT = "The organization that runs this site";
 const DEFAULT_ORGANIZATION_OBJECT = "the organization that runs this site";
@@ -58,7 +59,7 @@ function resolveStorageForNotice(
   } catch {
     // An unrecognized STORAGE_DRIVER should not stop the privacy notice from
     // rendering; fall back to the same detection rule as driver.ts.
-    return hasBlobCredentials(env) || onVercel ? "blob" : "local";
+    return hasS3Bucket(env) && !onVercel ? "s3" : "local";
   }
 }
 
@@ -76,7 +77,7 @@ export function resolveSignerPrivacyDeployment(
 
 /**
  * The "Who else handles it" paragraph for the built-in signer privacy notice,
- * naming Vercel and Vercel Blob only when this deployment actually uses them.
+ * naming Vercel only when this deployment actually runs there.
  */
 export function buildSignerPrivacyProcessorsText(
   organizationName: string | null | undefined,
@@ -88,12 +89,7 @@ export function buildSignerPrivacyProcessorsText(
     "The other parties to the document see your name, email and signature.";
 
   if (deployment.hosting === "vercel") {
-    const storagePhrase =
-      deployment.storage === "blob"
-        ? "file storage (Vercel Blob)"
-        : "the site's configured file storage";
-
-    return `${intro} The services that run this site process it for ${organizationObject}: the hosting provider (Vercel), the database provider (such as Neon), ${storagePhrase} and the email provider (Resend). Some are based in the United States; ${EEA_TRANSFER_CLAUSE}`;
+    return `${intro} The services that run this site process it for ${organizationObject}: the hosting provider (Vercel), the database provider (such as Neon), the site's configured file storage and the email provider (Resend). Some are based in the United States; ${EEA_TRANSFER_CLAUSE}`;
   }
 
   const hostClause = namedOrganization
@@ -101,8 +97,8 @@ export function buildSignerPrivacyProcessorsText(
     : `${DEFAULT_ORGANIZATION_SUBJECT} hosts it`;
   const processorTarget = namedOrganization ?? "it";
 
-  if (deployment.storage === "blob") {
-    return `${intro} ${hostClause} alongside its database. Any hosting or database provider it uses, file storage (Vercel Blob) and the email provider (Resend) process your information for ${processorTarget}. Some are based in the United States; ${EEA_TRANSFER_CLAUSE}`;
+  if (deployment.storage === "s3") {
+    return `${intro} ${hostClause} with a cloud hosting provider, which runs its database, stores its documents and sends its emails, and processes your information for ${processorTarget}. Where that provider is based in the United States and ${EEA_TRANSFER_CLAUSE.slice("where ".length)}`;
   }
 
   return `${intro} ${hostClause} and stores documents on its own storage alongside its database. Any hosting or database provider it uses, and the email provider (Resend) when emails are sent, process your information for ${processorTarget}. Where any of those services are based in the United States and ${EEA_TRANSFER_CLAUSE.slice("where ".length)}`;

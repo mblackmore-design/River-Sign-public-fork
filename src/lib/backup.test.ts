@@ -3,12 +3,22 @@ import { test } from "node:test";
 
 import { isBackupStoreTheAppStore, readBackupSettings } from "./backup.ts";
 
-test("backups are off until a backup store token is set", () => {
+const backupEnv = {
+  BACKUP_S3_BUCKET: "river-sign-backups",
+  BACKUP_S3_KMS_KEY_ID: "alias/river-sign-backups",
+};
+
+test("backups are off until a backup bucket and key are set", () => {
   assert.equal(readBackupSettings({}), null);
-  assert.deepEqual(
-    readBackupSettings({ BACKUP_BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_B_x" }),
-    { keepDays: 30, token: "vercel_blob_rw_B_x" },
+  assert.equal(
+    readBackupSettings({ BACKUP_S3_BUCKET: "river-sign-backups" }),
+    null,
   );
+  assert.deepEqual(readBackupSettings(backupEnv), {
+    bucket: "river-sign-backups",
+    keepDays: 30,
+    kmsKeyId: "alias/river-sign-backups",
+  });
 
   for (const [value, expected] of [
     ["7", 7],
@@ -17,32 +27,25 @@ test("backups are off until a backup store token is set", () => {
     ["99999", 30],
   ] as const) {
     assert.equal(
-      readBackupSettings({
-        BACKUP_BLOB_READ_WRITE_TOKEN: "t",
-        BACKUP_KEEP_DAYS: value,
-      })?.keepDays,
+      readBackupSettings({ ...backupEnv, BACKUP_KEEP_DAYS: value })?.keepDays,
       expected,
     );
   }
 });
 
-test("a backup token for the app's own store is caught", () => {
-  const settings = { keepDays: 30, token: "vercel_blob_rw_AbC123_secret" };
+test("a backup bucket that is the app's own is caught", () => {
+  const settings = readBackupSettings({
+    ...backupEnv,
+    BACKUP_S3_BUCKET: "River-Sign-Documents",
+  })!;
 
   assert.equal(
-    isBackupStoreTheAppStore(settings, {
-      BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_abc123_other",
-    }),
+    isBackupStoreTheAppStore(settings, { S3_BUCKET: "river-sign-documents" }),
     true,
   );
   assert.equal(
-    isBackupStoreTheAppStore(settings, { BLOB_STORE_ID: "store_AbC123" }),
-    true,
-  );
-  assert.equal(
-    isBackupStoreTheAppStore(settings, {
-      BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_Other9_x",
-    }),
+    isBackupStoreTheAppStore(settings, { S3_BUCKET: "another-bucket" }),
     false,
   );
+  assert.equal(isBackupStoreTheAppStore(settings, {}), false);
 });

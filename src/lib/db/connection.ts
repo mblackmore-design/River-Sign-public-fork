@@ -1,4 +1,3 @@
-import { attachDatabasePool } from "@vercel/functions";
 import pg, {
   Pool,
   type PoolClient,
@@ -6,6 +5,10 @@ import pg, {
   type QueryResultRow,
 } from "pg";
 
+import {
+  assertDatabaseTls,
+  buildRdsConnectionConfig,
+} from "../../../db/aws-database.mjs";
 import { getEnv } from "../utils/env.ts";
 import { requireConfigValue } from "../services/service-config.ts";
 
@@ -32,30 +35,27 @@ export function getDb(): Pool {
     return cachedPool;
   }
 
-  const isOnVercel = process.env.VERCEL === "1";
+  const connectionString = requireConfigValue(
+    "database",
+    "DATABASE_URL",
+    getEnv().databaseUrl,
+  );
+
+  // TLS with a verified certificate in production; the password from
+  // Secrets Manager when DATABASE_CREDENTIALS_SM_ID is set (db/aws-database.mjs).
+  assertDatabaseTls(connectionString);
+
   const pool = new Pool({
     application_name: "signudoc",
-    connectionString: requireConfigValue(
-      "database",
-      "DATABASE_URL",
-      getEnv().databaseUrl,
-    ),
+    ...(buildRdsConnectionConfig(connectionString) ?? { connectionString }),
     connectionTimeoutMillis: 10_000,
-    // A Vercel function instance is suspended between requests, so idle
-    // connections are released quickly there instead of being left to die.
-    idleTimeoutMillis: isOnVercel ? 5_000 : 30_000,
+    idleTimeoutMillis: 30_000,
     max: process.env.NODE_ENV === "production" ? 10 : 5,
   });
 
   pool.on("error", (error) => {
     console.error("[db] Postgres pool error", error);
   });
-
-  if (isOnVercel) {
-    // Keeps the instance alive just long enough to close idle connections
-    // before it is suspended, so they do not pile up on the database.
-    attachDatabasePool(pool);
-  }
 
   if (process.env.NODE_ENV !== "production") {
     globalThis.__signudocPgPool = pool;
