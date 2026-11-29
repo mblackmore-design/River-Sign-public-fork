@@ -162,6 +162,25 @@ export function isLocalDeployment(env: EnvSource = process.env): boolean {
   }
 }
 
+/**
+ * True for a production site that is reached over the network: production,
+ * and not a build being run on this machine (the end-to-end test, local
+ * checks). The safety defaults that River Sign tightens on AWS (seal key,
+ * job secret, setup token) apply exactly here. A broken APP_URL counts as
+ * deployed, so a mistake fails closed.
+ */
+export function isDeployedProduction(env: EnvSource = process.env): boolean {
+  if (!isProduction(env)) {
+    return false;
+  }
+
+  try {
+    return !isLocalDeployment(env);
+  } catch {
+    return true;
+  }
+}
+
 export function resolveAuthUrl(
   env: EnvSource = process.env,
 ): string | undefined {

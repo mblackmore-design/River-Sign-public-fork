@@ -5,10 +5,8 @@
 //   node db/migrate.mjs             apply pending migrations (fails without a database URL)
 //   node db/migrate.mjs --optional  same, but exits cleanly when no database URL is set
 //
-// On Vercel this runs inside the build (see vercel.json). It only touches the
-// database for production builds unless MIGRATE_ON_PREVIEW=1 is set, because
-// preview deployments share the production database unless each preview has
-// its own database branch.
+// On AWS it runs as a one-off ECS task before a new version starts serving
+// (see docs/aws.md); it never runs inside the image build.
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -16,6 +14,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import pg from "pg";
 
+import {
+  assertDatabaseTls,
+  buildRdsConnectionConfig,
+} from "./aws-database.mjs";
 import {
   DATABASE_URL_VARIABLES,
   normalizeDatabaseUrl,
@@ -43,9 +45,17 @@ export async function runMigrations({
   log = console.log,
   migrationsDir = DEFAULT_MIGRATIONS_DIR,
 }) {
+  const normalized = normalizeDatabaseUrl(connectionString);
+
+  // Same rules as the app: verified TLS in production, and the password from
+  // Secrets Manager when DATABASE_CREDENTIALS_SM_ID is set.
+  assertDatabaseTls(normalized);
+
   const client = new pg.Client({
     application_name: "signudoc-migrate",
-    connectionString: normalizeDatabaseUrl(connectionString),
+    ...(buildRdsConnectionConfig(normalized) ?? {
+      connectionString: normalized,
+    }),
     connectionTimeoutMillis: 15_000,
   });
 
@@ -124,17 +134,6 @@ async function main() {
   const optional = process.argv.includes("--optional");
 
   loadLocalEnvFiles();
-
-  if (
-    process.env.VERCEL === "1" &&
-    process.env.VERCEL_ENV !== "production" &&
-    process.env.MIGRATE_ON_PREVIEW !== "1"
-  ) {
-    console.log(
-      "[migrate] skipped: not a production build. Set MIGRATE_ON_PREVIEW=1 if previews have their own database.",
-    );
-    return;
-  }
 
   const target = resolveMigrationDatabaseUrl();
 

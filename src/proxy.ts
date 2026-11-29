@@ -2,7 +2,6 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
 import { frameAncestorsFor } from "@/lib/embed-origin";
-import { supportsDirectUploads } from "@/lib/services/storage/driver";
 
 const DEFAULT_PERMISSIONS_POLICY = [
   "accelerometer=()",
@@ -20,94 +19,32 @@ function isProductionEnvironment() {
   return process.env.NODE_ENV === "production";
 }
 
-// The comments toolbar that Vercel adds to preview deployments loads from
-// these hosts. They are allowed on previews only, never in production.
-// https://vercel.com/docs/vercel-toolbar/managing-toolbar
-function isVercelPreview() {
-  return process.env.VERCEL === "1" && process.env.VERCEL_ENV === "preview";
-}
-
-// With Vercel Blob the upload page sends the PDF straight to the Blob API,
-// so the browser must be allowed to connect to it. The address is the one
-// the Blob SDK uses, including its override for a stand-in API.
-// https://vercel.com/docs/vercel-blob/vercel-signed-urls#presigned-uploads
-const DEFAULT_BLOB_API_URL = "https://vercel.com/api/blob";
-
-function resolveBlobUploadSource() {
-  try {
-    if (!supportsDirectUploads()) {
-      return false;
-    }
-  } catch {
-    return false;
-  }
-
-  const apiUrl =
-    process.env.NEXT_PUBLIC_VERCEL_BLOB_API_URL?.trim() || DEFAULT_BLOB_API_URL;
-
-  // The trailing slash limits the allowance to this path and below.
-  return `${apiUrl.replace(/\/+$/, "")}/`;
-}
-
 function buildContentSecurityPolicy(frameAncestors: string) {
-  const preview = isVercelPreview();
-  const botProtection = process.env.NEXT_PUBLIC_BOTID === "1";
   const directives: Array<[name: string, sources: Array<string | false>]> = [
     ["default-src", ["'self'"]],
     ["base-uri", ["'self'"]],
     ["frame-ancestors", [frameAncestors]],
     ["form-action", ["'self'"]],
     ["object-src", ["'none'"]],
-    [
-      "img-src",
-      [
-        "'self'",
-        "data:",
-        "blob:",
-        preview && "https://vercel.live https://vercel.com",
-      ],
-    ],
-    [
-      "font-src",
-      [
-        "'self'",
-        "data:",
-        preview && "https://vercel.live https://assets.vercel.com",
-      ],
-    ],
+    ["img-src", ["'self'", "data:", "blob:"]],
+    ["font-src", ["'self'", "data:"]],
     [
       "connect-src",
       [
         "'self'",
         // The field editor reads the just-uploaded PDF back from a blob: URL.
         "blob:",
-        resolveBlobUploadSource(),
-        preview && "https://vercel.live wss://ws-us3.pusher.com",
       ],
     ],
-    [
-      "frame-src",
-      [
-        preview && "https://vercel.live",
-        // BotID's deeper check runs in a hidden frame on this same site.
-        // Not yet confirmed against a live deployment; see the note on
-        // BotID in docs/self-hosting.md.
-        botProtection && "'self'",
-        !preview && !botProtection && "'none'",
-      ],
-    ],
+    ["frame-src", ["'none'"]],
     ["worker-src", ["'self'", "blob:"]],
-    [
-      "style-src",
-      ["'self'", "'unsafe-inline'", preview && "https://vercel.live"],
-    ],
+    ["style-src", ["'self'", "'unsafe-inline'"]],
     [
       "script-src",
       [
         "'self'",
         "'unsafe-inline'",
         !isProductionEnvironment() && "'unsafe-eval'",
-        preview && "https://vercel.live",
       ],
     ],
   ];

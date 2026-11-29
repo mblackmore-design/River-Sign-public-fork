@@ -62,6 +62,18 @@ function cleanDisplayName(value: string | null): string {
   return cleaned || SIGNUDOC_NAME;
 }
 
+/**
+ * "Display Name <address>", with the name cleaned the same way as the
+ * install's own (no header-significant characters, at most 80 characters).
+ * Used for a per-message sender name, such as the firm a document is from.
+ */
+export function formatSenderAddress(
+  displayName: string | null,
+  address: string,
+): string {
+  return `${cleanDisplayName(displayName)} <${extractEmailAddress(address)}>`;
+}
+
 function hasDisplayName(value: string): boolean {
   return /<[^<>]+>\s*$/.test(value);
 }

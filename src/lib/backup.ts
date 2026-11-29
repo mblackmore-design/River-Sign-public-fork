@@ -2,18 +2,17 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
 
-import { del, get, list, put } from "@vercel/blob";
-
 import { type DbPool, getDb } from "./db/connection.ts";
 import { readEnv, type EnvSource } from "./utils/env.ts";
 
-// A daily copy of the install to a second Vercel Blob store, kept by the
-// deployer apart from the first (another Vercel team, ideally), so that a
-// deleted project, store or database, or a bug that deletes rows, is not the
-// end of the records.
+// A daily copy of the install to a second private S3 bucket, kept apart
+// from the first (ideally in another account), so that a deleted bucket or
+// database, or a bug that deletes rows, is not the end of the records. On
+// AWS this sits beside RDS point-in-time recovery and S3 versioning; it is
+// the copy that does not depend on either. The stores are in backup-s3.ts.
 //
-// It is off unless BACKUP_BLOB_READ_WRITE_TOKEN is set: a read-write token
-// for that second store, which must be a private store. Each run
+// It is off unless BACKUP_S3_BUCKET (and BACKUP_S3_KMS_KEY_ID) are set: a
+// bucket other than the app's own. Each run
 //
 // - writes the whole database, read in one consistent snapshot, as one
 //   gzipped NDJSON file under database/, and keeps BACKUP_KEEP_DAYS days of
@@ -62,100 +61,46 @@ export type BackupStore = {
   ): Promise<void>;
 };
 
-/** A private Vercel Blob store: the app's own (no token) or the backup's. */
-export function createVercelBlobStore(token?: string): BackupStore {
-  const auth = token ? { token } : {};
-
-  return {
-    async delete(pathnames) {
-      if (pathnames.length > 0) {
-        await del(pathnames, auth);
-      }
-    },
-    async get(pathname) {
-      const result = await get(pathname, {
-        ...auth,
-        access: "private",
-        useCache: false,
-      });
-
-      if (!result || result.statusCode !== 200) {
-        return null;
-      }
-
-      return { contentType: result.blob.contentType, stream: result.stream };
-    },
-    async list({ cursor, prefix }) {
-      const result = await list({ ...auth, cursor, limit: 1000, prefix });
-
-      return {
-        blobs: result.blobs.map((blob) => ({
-          pathname: blob.pathname,
-          size: blob.size,
-          uploadedAt: blob.uploadedAt,
-        })),
-        cursor: result.cursor,
-        hasMore: result.hasMore,
-      };
-    },
-    async put(pathname, body, { contentType }) {
-      await put(pathname, body, {
-        ...auth,
-        access: "private",
-        addRandomSuffix: false,
-        allowOverwrite: true,
-        contentType,
-        multipart: typeof body !== "string" && !Buffer.isBuffer(body),
-      });
-    },
-  };
-}
-
-export type BackupSettings = { keepDays: number; token: string };
+export type BackupSettings = {
+  bucket: string;
+  keepDays: number;
+  kmsKeyId: string;
+};
 
 /** The backup settings, or null when backups are not set up. */
 export function readBackupSettings(
   env: EnvSource = process.env,
 ): BackupSettings | null {
-  const token = readEnv(env, "BACKUP_BLOB_READ_WRITE_TOKEN");
+  const bucket = readEnv(env, "BACKUP_S3_BUCKET");
+  const kmsKeyId = readEnv(env, "BACKUP_S3_KMS_KEY_ID");
 
-  if (!token) {
+  if (!bucket || !kmsKeyId) {
     return null;
   }
 
   const keepDays = Number.parseInt(readEnv(env, "BACKUP_KEEP_DAYS") ?? "", 10);
 
   return {
+    bucket,
     keepDays:
       Number.isFinite(keepDays) && keepDays >= 1 && keepDays <= 3650
         ? keepDays
         : DEFAULT_KEEP_DAYS,
-    token,
+    kmsKeyId,
   };
 }
 
-/** The store id inside a Blob read-write token, when it has one. */
-function storeIdFromToken(token: string | undefined): string | null {
-  return /^vercel_blob_rw_([A-Za-z0-9]+)_/.exec(token ?? "")?.[1] ?? null;
-}
-
 /**
- * True when the backup token is for the app's own store. A backup there
- * would not survive what it is for, and would copy itself every night.
+ * True when the backup bucket is the app's own. A backup there would not
+ * survive what it is for, and would copy itself every night.
  */
 export function isBackupStoreTheAppStore(
   settings: BackupSettings,
   env: EnvSource = process.env,
 ): boolean {
-  const backupStore = storeIdFromToken(settings.token)?.toLowerCase();
-  const appStores = [
-    storeIdFromToken(readEnv(env, "BLOB_READ_WRITE_TOKEN")),
-    readEnv(env, "BLOB_STORE_ID")?.replace(/^store_/, "") ?? null,
-  ]
-    .filter((id): id is string => Boolean(id))
-    .map((id) => id.toLowerCase());
+  const appBucket = readEnv(env, "S3_BUCKET")?.toLowerCase();
 
-  return Boolean(backupStore && appStores.includes(backupStore));
+  return Boolean(appBucket && settings.bucket.toLowerCase() === appBucket);
 }
 
 /**

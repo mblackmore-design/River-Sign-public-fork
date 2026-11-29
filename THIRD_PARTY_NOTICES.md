@@ -51,6 +51,15 @@ replace the licenses for redistributed third-party files.
 - **License:** SIL Open Font License 1.1
 - **License text already bundled at:** `public/pdfjs/5.5.207/standard_fonts/LICENSE_LIBERATION`
 
+## npm dependencies added by River Sign
+
+River Sign (this fork) adds these packages from npm. They are installed, not
+vendored, and keep their own license, which ships inside each package:
+
+- `@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`, `@aws-sdk/lib-storage`,
+  `@aws-sdk/client-sesv2`, `@aws-sdk/client-secrets-manager` (AWS SDK for
+  JavaScript v3): Apache License 2.0, text at `LICENSES/Apache-2.0.txt`.
+
 ## Notes
 
 - Include this file and the referenced license texts in release archives and other redistributions of the repository contents.

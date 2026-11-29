@@ -31,7 +31,7 @@ test("resolveSignerPrivacyDeployment detects hosting and storage combinations", 
   );
   assert.deepEqual(
     resolveSignerPrivacyDeployment({
-      BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_secret",
+      S3_BUCKET: "documents",
       STORAGE_DRIVER: "local",
     }),
     {
@@ -39,50 +39,18 @@ test("resolveSignerPrivacyDeployment detects hosting and storage combinations", 
       storage: "local",
     },
   );
-  assert.deepEqual(
-    resolveSignerPrivacyDeployment({
-      BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_secret",
-    }),
-    {
-      hosting: "self-hosted",
-      storage: "blob",
-    },
-  );
-  assert.deepEqual(
-    resolveSignerPrivacyDeployment({ BLOB_STORE_ID: "store_123" }),
-    {
-      hosting: "self-hosted",
-      storage: "blob",
-    },
-  );
-  assert.deepEqual(
-    resolveSignerPrivacyDeployment({ STORAGE_DRIVER: " Blob " }),
-    {
-      hosting: "self-hosted",
-      storage: "blob",
-    },
-  );
+  assert.deepEqual(resolveSignerPrivacyDeployment({ S3_BUCKET: "documents" }), {
+    hosting: "self-hosted",
+    storage: "s3",
+  });
+  assert.deepEqual(resolveSignerPrivacyDeployment({ STORAGE_DRIVER: " S3 " }), {
+    hosting: "self-hosted",
+    storage: "s3",
+  });
   assert.deepEqual(resolveSignerPrivacyDeployment({ VERCEL: "1" }), {
     hosting: "vercel",
-    storage: "blob",
+    storage: "local",
   });
-  assert.deepEqual(
-    resolveSignerPrivacyDeployment({
-      BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_secret",
-      VERCEL: "1",
-    }),
-    {
-      hosting: "vercel",
-      storage: "blob",
-    },
-  );
-  assert.deepEqual(
-    resolveSignerPrivacyDeployment({ STORAGE_DRIVER: "local", VERCEL: "1" }),
-    {
-      hosting: "vercel",
-      storage: "local",
-    },
-  );
 });
 
 test("resolveSignerPrivacyDeployment falls back cleanly when STORAGE_DRIVER is unrecognized", () => {
@@ -92,19 +60,12 @@ test("resolveSignerPrivacyDeployment falls back cleanly when STORAGE_DRIVER is u
   });
   assert.deepEqual(
     resolveSignerPrivacyDeployment({
-      BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_secret",
+      S3_BUCKET: "documents",
       STORAGE_DRIVER: "r2",
     }),
     {
       hosting: "self-hosted",
-      storage: "blob",
-    },
-  );
-  assert.deepEqual(
-    resolveSignerPrivacyDeployment({ STORAGE_DRIVER: "r2", VERCEL: "1" }),
-    {
-      hosting: "vercel",
-      storage: "blob",
+      storage: "s3",
     },
   );
 });
@@ -133,48 +94,50 @@ test("self-hosted local-storage notice describes the organization's own host and
   );
   assert.match(notice.processors, /EU-US Data Privacy Framework/);
 
-  // Explicit STORAGE_DRIVER=local still avoids Vercel Blob even if Blob creds exist.
+  // Explicit STORAGE_DRIVER=local wins over a configured bucket.
   const explicitLocal = buildSignerPrivacyNotice(baseSettings, {
-    BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_secret",
+    S3_BUCKET: "documents",
     STORAGE_DRIVER: "local",
   });
 
   assert.equal(explicitLocal.processors, notice.processors);
 });
 
-test("self-hosted notice with Vercel Blob names Vercel Blob for storage but not Vercel as host", () => {
+test("a cloud-hosted notice names the kind of provider, never a vendor", () => {
   const notice = buildSignerPrivacyNotice(baseSettings, {
-    BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_secret",
+    S3_BUCKET: "documents",
   });
 
   assert.deepEqual(notice.deployment, {
     hosting: "self-hosted",
-    storage: "blob",
+    storage: "s3",
   });
-  assert.doesNotMatch(notice.processors, /hosting provider \(Vercel\)|Neon/);
+  assert.doesNotMatch(
+    notice.processors,
+    /Vercel|Neon|Resend|Amazon|AWS|S3|SES/,
+  );
   assert.match(
     notice.processors,
-    /Acme Documents hosts this site alongside its database/,
+    /Acme Documents hosts this site with a cloud hosting provider, which runs its database, stores its documents and sends its emails/,
   );
-  assert.match(notice.processors, /file storage \(Vercel Blob\)/);
-  assert.match(notice.processors, /email provider \(Resend\)/);
   assert.match(
     notice.processors,
-    /process your information for Acme Documents/,
+    /processes your information for Acme Documents/,
   );
+  assert.match(notice.processors, /EU-US Data Privacy Framework/);
 });
 
-test("Vercel + Vercel Blob notice names Vercel, Neon, Vercel Blob and Resend", () => {
+test("Vercel hosting names Vercel, Neon, the configured storage and Resend", () => {
   const notice = buildSignerPrivacyNotice(baseSettings, { VERCEL: "1" });
 
   assert.deepEqual(notice.deployment, {
     hosting: "vercel",
-    storage: "blob",
+    storage: "local",
   });
   assert.match(notice.processors, /process it for Acme Documents:/);
   assert.match(notice.processors, /hosting provider \(Vercel\)/);
   assert.match(notice.processors, /database provider \(such as Neon\)/);
-  assert.match(notice.processors, /file storage \(Vercel Blob\)/);
+  assert.match(notice.processors, /the site's configured file storage/);
   assert.match(notice.processors, /email provider \(Resend\)/);
 });
 
@@ -231,17 +194,16 @@ test("blank or unset organization name reads grammatically across all deployment
   );
   assert.match(localUnnamed.processors, /process your information for it\./);
 
-  const blobUnnamed = buildSignerPrivacyNotice(
+  const cloudUnnamed = buildSignerPrivacyNotice(
     { ...baseSettings, organizationName: null },
-    { BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_secret" },
+    { S3_BUCKET: "documents" },
   );
-  assert.doesNotMatch(blobUnnamed.processors, /hosting provider \(Vercel\)/);
+  assert.doesNotMatch(cloudUnnamed.processors, /hosting provider \(Vercel\)/);
   assert.match(
-    blobUnnamed.processors,
-    /The organization that runs this site hosts it alongside its database/,
+    cloudUnnamed.processors,
+    /The organization that runs this site hosts it with a cloud hosting provider/,
   );
-  assert.match(blobUnnamed.processors, /file storage \(Vercel Blob\)/);
-  assert.match(blobUnnamed.processors, /process your information for it\./);
+  assert.match(cloudUnnamed.processors, /processes your information for it\./);
 });
 
 test("resolveSignerPrivacyPage redirects in hosted mode and when a custom privacy URL is set", () => {

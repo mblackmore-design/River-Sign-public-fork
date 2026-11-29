@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
 
-import { waitUntil } from "@vercel/functions";
-
 import { getApiEnvelopeWithOwner } from "../api/envelope-view.ts";
 import {
   getDb,
@@ -20,10 +18,10 @@ import { webhookHeaders } from "./signing.ts";
 // them, and records what happened: delivered on a 2xx answer, otherwise a
 // next try on the schedule below, until the last try fails for good.
 //
-// Three things start a drain, all inside Vercel: a change that queued a
-// delivery (kept alive with waitUntil), any later API request, and
-// the daily cron (see /api/internal/webhooks). On Hobby, with no traffic,
-// a retry can therefore wait until the next day.
+// Three things start a drain: a change that queued a delivery (run in the
+// background of the long-lived server), any later API request, and the
+// scheduled job (see /api/internal/webhooks and scripts/run-job.ts), which
+// on AWS runs every few minutes so a retry never waits long.
 
 /** Seconds to wait after try 1, 2, ... before the next. */
 export const RETRY_DELAYS_SECONDS = [
@@ -520,23 +518,21 @@ async function drainQuietly() {
 }
 
 /**
- * Starts sending due deliveries without holding up the response.
- * waitUntil keeps a Vercel function alive until it is done; on a server
- * that stays up it is not needed, and the work simply runs.
+ * Starts sending due deliveries without holding up the response. The server
+ * stays up, so the work simply runs; drainQuietly never rejects, and a
+ * delivery cut short by a restart is picked up by the next drain.
  */
 export function scheduleWebhookDrain() {
-  waitUntil(drainQuietly());
+  void drainQuietly();
 }
 
 /** Like scheduleWebhookDrain, but only when something is due. */
 export function scheduleWebhookDrainIfDue() {
-  waitUntil(
-    (async () => {
-      if (await hasDueWebhookDeliveries().catch(() => false)) {
-        await drainQuietly();
-      }
-    })(),
-  );
+  void (async () => {
+    if (await hasDueWebhookDeliveries().catch(() => false)) {
+      await drainQuietly();
+    }
+  })();
 }
 
 /**

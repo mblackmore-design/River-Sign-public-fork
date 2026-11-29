@@ -14,7 +14,12 @@ import {
   type SetupState,
 } from "./settings.ts";
 import { suggestSignupPolicy } from "./signup-policy.ts";
-import { getEnv, isHostedMode, type EnvSource } from "./utils/env.ts";
+import {
+  getEnv,
+  isDeployedProduction,
+  isHostedMode,
+  type EnvSource,
+} from "./utils/env.ts";
 
 // First-run setup: the step that turns a deployment into someone's install.
 //
@@ -264,6 +269,15 @@ function assertSetupToken(
   env: EnvSource,
 ) {
   const expectedToken = getEnv(env).setup.token;
+
+  if (expectedToken === undefined && isDeployedProduction(env)) {
+    // A fresh install on a public URL is claimed only by whoever holds the
+    // token, never by the first visitor.
+    throw new SetupError(
+      "Set the SETUP_TOKEN environment variable and redeploy to choose this site's administrator.",
+      403,
+    );
+  }
 
   if (state.status === "unclaimed" && expectedToken === undefined) {
     throw new SetupError(
