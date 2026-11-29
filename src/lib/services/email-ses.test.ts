@@ -253,3 +253,14 @@ test("the email status reports the SES identity the deployment owns", async () =
     /AccessDeniedException/,
   );
 });
+
+test("on SES the install's sender is the SES address, as if set by the environment", async () => {
+  const { getEnv } = await import("../utils/env.ts");
+
+  assert.equal(getEnv(env).email.senderAddress, env.SES_FROM_EMAIL);
+  assert.equal(
+    getEnv({ ...env, RESEND_FROM_EMAIL: "other@example.com" }).email
+      .senderAddress,
+    env.SES_FROM_EMAIL,
+  );
+});

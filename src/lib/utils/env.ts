@@ -291,7 +291,9 @@ export function getEnv(env: EnvSource = process.env) {
     },
     email: {
       apiKey: readEnv(env, "RESEND_API_KEY"),
-      senderAddress: readEnv(env, "RESEND_FROM_EMAIL"),
+      // On AWS the verified SES identity is the only sender (docs/aws.md).
+      senderAddress:
+        readEnv(env, "SES_FROM_EMAIL") ?? readEnv(env, "RESEND_FROM_EMAIL"),
       supportAddress: readEnv(env, "SUPPORT_EMAIL"),
     },
     internal: {

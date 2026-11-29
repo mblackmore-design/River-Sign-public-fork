@@ -138,3 +138,19 @@ is not this machine (`isDeployedProduction` in `src/lib/utils/env.ts`).
 - With the RDS secret there is no password in `DATABASE_URL`, so upstream's
   "auth secret derived from the database password" yields nothing and auth
   requires `BETTER_AUTH_SECRET`.
+
+## Known stale surfaces (upstream text, not yet changed)
+
+Left as upstream wrote them in S1 so upstream merges stay small; each is
+wording, not behaviour:
+
+- `docs/api.md` and the OpenAPI document (`src/lib/api/openapi.ts`) still
+  describe `POST /api/v1/uploads` upload links, which answer 404 here.
+- `docs/self-hosting.md` and `docs/backup-and-restore.md` still describe
+  Vercel Blob, BotID and Vercel cron.
+- Settings, Organization, Email speaks of Resend (domains, API keys) and
+  "Set by the RESEND_FROM_EMAIL environment variable"; on SES the sender is
+  fixed by `SES_FROM_EMAIL` and an unverified identity shows as an error
+  with SES's own wording.
+- The `fromName` per-firm display name is supported by the SES driver but
+  no caller passes it yet: per-envelope firm branding is S2.

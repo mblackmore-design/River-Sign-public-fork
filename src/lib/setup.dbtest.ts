@@ -500,3 +500,31 @@ test("an email check only vouches for the sender address it was made with", asyn
   );
   assert.notEqual(await readyAt(), null);
 });
+
+test("a deployed production site is claimed only with SETUP_TOKEN", async () => {
+  const deployed = {
+    APP_URL: "https://sign.example.com",
+    NODE_ENV: "production",
+  };
+  const createAdminAccount = async ({ email }: { email: string }) => ({
+    userId: await insertUser(email),
+  });
+
+  await assert.rejects(
+    completeSetup(setupInput, { createAdminAccount, database, env: deployed }),
+    (error: unknown) =>
+      error instanceof SetupError && /SETUP_TOKEN/.test(error.message),
+  );
+  assert.equal(await countUsers(), 0, "nobody became administrator");
+
+  const result = await completeSetup(
+    { ...setupInput, setupToken: "the-owner-holds-this" },
+    {
+      createAdminAccount,
+      database,
+      env: { ...deployed, SETUP_TOKEN: "the-owner-holds-this" },
+    },
+  );
+
+  assert.equal(result.mode, "create");
+});
